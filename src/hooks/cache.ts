@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState } from 'react';
 const store = new Map<string, unknown>();
 const DISK_KEY = 'tripsplit:cache:v1';
 const ME_KEY = 'tripsplit:me';
-const MAX_BYTES = 1_500_000;
+const MAX_BYTES = 4_000_000; // localStorage holds ~5M characters; every trip is saved here for offline
 
 export const hasCached = (key: string) => store.has(key);
 

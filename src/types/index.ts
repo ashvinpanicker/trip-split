@@ -22,6 +22,8 @@ export interface PendingMember {
   claimed_at: string | null;
   created_by: string | null;
   created_at: string;
+  /** Counts as this many people in equal splits (trip setting) */
+  weight?: number;
 }
 
 export interface Group {

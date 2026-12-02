@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useCachedState, hasCached, readSavedMe, saveMe } from './cache';
 import { createClient, getAuthUser } from '@/lib/supabase/client';
+import { quick } from '@/lib/data/trip';
 import type { Profile } from '@/types';
 
 export function useUser() {
@@ -19,20 +20,16 @@ export function useUser() {
     async function load() {
       const authUser = await getAuthUser(supabase);
       if (!authUser) {
-        setUser(null); saveMe(null); setLoading(false);
-        // Session gone (e.g. expired): go sign in again, then come back here
+        setLoading(false);
+        // Session gone (e.g. expired): go sign in again, then come back here.
+        // Saved trips stay on the phone (sign-out is what clears them), so a flaky refresh can't wipe them.
         if (navigator.onLine) location.assign(`/login?next=${encodeURIComponent(location.pathname)}`);
         return;
       }
 
-      const { data } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', authUser.id)
-        .single();
-
-      setUser(data);
-      saveMe(data);
+      const res = await quick(() => supabase.from('profiles').select('*').eq('id', authUser.id).single());
+      // No signal: keep the saved profile. (Saving "no one" here used to wipe everything stored on the phone.)
+      if (res?.data) { setUser(res.data); saveMe(res.data); }
       setLoading(false);
     }
     load();

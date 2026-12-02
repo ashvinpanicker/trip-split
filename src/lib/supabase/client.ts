@@ -17,11 +17,16 @@ type Client = ReturnType<typeof createClient>;
  * and full page loads verify the session in middleware.
  */
 /**
- * The signed-in user. Offline with an expired token the session can't refresh,
- * so fall back to who was signed in on this phone (writes are queued and sent once back online).
+ * The signed-in user. With no signal (or a login token that can't refresh in time) this
+ * falls back to who was signed in on this phone, so the app stays usable and writes queue up.
  */
 export async function getAuthUser(supabase: Client): Promise<{ id: string } | null> {
-  const { data } = await supabase.auth.getSession();
-  if (data.session?.user) return data.session.user;
-  return typeof navigator !== 'undefined' && !navigator.onLine ? readSavedMe<{ id: string }>() : null;
+  const saved = () => readSavedMe<{ id: string }>();
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return saved();
+  const session = await Promise.race([
+    supabase.auth.getSession().then(({ data }) => data.session ?? null).catch(() => null),
+    new Promise<'slow'>((r) => setTimeout(() => r('slow'), 5000)),
+  ]);
+  if (session === 'slow') return saved();
+  return session?.user ?? null;
 }

@@ -2,7 +2,8 @@
 
 import { copayNote, paidBackNote } from '@/lib/utils/paidBack';
 import { memberName } from '@/lib/utils/people';
-import { readCached } from '@/hooks/cache';
+import { readCached, writeCached } from '@/hooks/cache';
+import { fetchGroup, fetchMyGroups } from '@/lib/data/trip';
 import { enqueue, isOffline, sendPayments } from '@/lib/outbox';
 import { useT } from '@/lib/i18n';
 import { useState, useEffect } from 'react';
@@ -53,9 +54,11 @@ export default function AddExpenseModal({
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(initialGroupId);
   // Money in this form uses the chosen group's currency (falls back to the one on screen)
-  const cachedTrip = selectedGroupId ? readCached<Group>(`group:${selectedGroupId}`) : undefined;
-  const tripName = groups.find((g) => g.id === selectedGroupId)?.name ?? cachedTrip?.name;
-  const cur = groups.find((g) => g.id === selectedGroupId)?.currency || cachedTrip?.currency || getActiveCurrency();
+  const [trip, setTrip] = useState<Group | null>(null);
+  const tripName = trip?.name ?? groups.find((g) => g.id === selectedGroupId)?.name;
+  const cur = trip?.currency || groups.find((g) => g.id === selectedGroupId)?.currency || getActiveCurrency();
+  // Track-only trips (a family trip): just what was spent and who paid, split equally behind the scenes
+  const trackOnly = !!trip?.track_only;
   // Paid in another currency? Shares are entered in that currency and converted to `cur` on save
   const fx0 = expense?.fx ?? null;
   const [payCur, setPayCur] = useState<string>(fx0?.currency ?? '');
@@ -111,13 +114,11 @@ export default function AddExpenseModal({
       setCurrentUserId(user.id);
 
       if (!initialGroupId) {
-        const { data } = await supabase
-          .from('group_members')
-          .select('group:groups(id, name, description, invite_code, currency, created_at, updated_at, created_by, archived_at)')
-          .eq('user_id', user.id);
-        // Offline: the trips list this phone last loaded
-        const list: Group[] = data ? data.map((d: any) => d.group).filter(Boolean) : readCached<Group[]>('groups') ?? [];
-        setGroups(list.filter((g) => !g.archived_at));
+        // Saved list first (instant, and all there is offline), then fresh when there's signal
+        const saved = readCached<Group[]>('groups') ?? [];
+        setGroups(saved.filter((g) => !g.archived_at));
+        const fresh = await fetchMyGroups(supabase, user.id);
+        if (fresh) setGroups(fresh.filter((g) => !g.archived_at));
       }
     }
     init();
@@ -128,19 +129,19 @@ export default function AddExpenseModal({
   useEffect(() => {
     if (!open || !selectedGroupId) return;
     async function loadParticipants() {
-      let [{ data: memberData }, { data: pendingData }] = await Promise.all([
-        supabase.from('group_members')
-          .select('*, profile:profiles(id, email, full_name, avatar_url)') // * picks up nickname and weight
-          .eq('group_id', selectedGroupId!),
-        supabase.from('pending_members').select('*').eq('group_id', selectedGroupId!).is('claimed_by', null),
-      ]);
-      // Offline: the people this phone last saw on the trip
-      if (!memberData) {
-        const cached = readCached<Group>(`group:${selectedGroupId}`);
-        memberData = (cached?.members ?? []) as any[];
-        pendingData = (cached?.pending_members ?? []).filter((p) => !p.claimed_by) as any[];
-      }
-
+      // The trip as this phone saved it, refreshed when there's signal (same read as the trip page)
+      const saved = readCached<Group>(`group:${selectedGroupId}`);
+      if (saved) apply(saved);
+      const fresh = await fetchGroup(supabase, selectedGroupId!);
+      if (fresh) { writeCached(`group:${selectedGroupId}`, fresh); apply(fresh); }
+    }
+    function apply(g: Group) {
+      setTrip(g);
+      const rates = (g as Group & { fx_rates?: unknown }).fx_rates;
+      setFxOk(rates !== undefined);
+      if (rates !== undefined) setTripRates(readTripRates(rates));
+      const memberData = (g.members ?? []) as any[];
+      const pendingData = (g.pending_members ?? []).filter((p) => !p.claimed_by);
       const items: ParticipantEntry[] = [];
 
       for (const m of memberData || []) {
@@ -181,12 +182,6 @@ export default function AddExpenseModal({
 
   useEffect(() => {
     if (!open || !selectedGroupId) return;
-    supabase.from('groups').select('fx_rates').eq('id', selectedGroupId).single().then(({ data, error }) => {
-      const cached = readCached<Group & { fx_rates?: unknown }>(`group:${selectedGroupId}`);
-      const rates = error ? cached?.fx_rates : (data as any)?.fx_rates;
-      setFxOk(rates !== undefined);
-      if (rates !== undefined) setTripRates(readTripRates(rates));
-    });
     if (!expense) {
       try { setPayCur(localStorage.getItem(`tripsplit:paycur:${selectedGroupId}`) || ''); } catch {}
     }
@@ -425,8 +420,8 @@ export default function AddExpenseModal({
       <form onSubmit={handleSubmit} className="p-4 space-y-4">
         {/* Always say which trip this goes into (it isn't obvious when adding from Home) */}
         {!isEditing && tripName && (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-blue-50 px-3 py-2 text-sm">
-            <span className="truncate text-blue-900">Adding to <span className="font-semibold">{tripName}</span></span>
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-gray-100 px-3 py-2 text-sm">
+            <span className="truncate text-gray-700">Adding to <span className="font-semibold text-gray-900">{tripName}</span></span>
             {!initialGroupId && (
               <button type="button" onClick={() => setStep('group')} className="shrink-0 font-medium text-blue-600">Change</button>
             )}
@@ -524,7 +519,9 @@ export default function AddExpenseModal({
 
         {/* Paid by — anyone in the group, including people who haven't signed up */}
         <div>
-          <label className="text-sm font-medium text-gray-700 mb-2 block">{t('add.paidBy')}</label>
+          <label className="text-sm font-medium text-gray-700 mb-2 block">
+            {t('add.paidBy')}{trackOnly && <span className="font-normal text-gray-500"> · just for your trip stats</span>}
+          </label>
           <div className="flex gap-2 flex-wrap">
             {participants.map((m) => (
               <button
@@ -544,6 +541,8 @@ export default function AddExpenseModal({
           </div>
         </div>
 
+        {/* Track-only trips skip splitting: everyone shares equally behind the scenes, nobody settles up */}
+        {!trackOnly && (<>
         {features.payments && !isEditing && paidBy && (
           copay ? (
             <div className="rounded-xl bg-gray-50 px-3 py-2.5 space-y-2">
@@ -763,6 +762,8 @@ export default function AddExpenseModal({
           </div>
         </div>
         )}
+
+        </>)}
 
         <Input
           label={t('add.notes')}
