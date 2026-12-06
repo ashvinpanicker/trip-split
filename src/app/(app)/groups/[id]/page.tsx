@@ -571,6 +571,10 @@ export default function GroupPage({ params }: { params: Promise<{ id: string }> 
                           <p className="text-xs text-gray-500 flex-1 min-w-0 truncate">{inviteUrl}</p>
                           <CopyButton text={inviteUrl} />
                         </div>
+                        {/* Joined under another name? Opening this link while signed in merges everything into their account */}
+                        <p className="mt-1.5 text-xs text-gray-500">
+                          {pm.name}&apos;s own link. If they already joined under another name, send them this: opening it moves everything to their account.
+                        </p>
                       </div>
                     );
                   })}
